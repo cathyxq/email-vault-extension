@@ -13,10 +13,46 @@ const dialog = document.querySelector("#detail");
 
 const escapeHtml = (value = "") => value.replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[char]));
 
-async function previewUrl(email) {
+function frameThumbnail(root, frame, wrapper, message) {
+  const width = Number(root.getAttribute("width"));
+  const height = Number(root.getAttribute("height"));
+  if (!(width > 0 && height > 0)) return false;
+
+  const padding = parseFloat(wrapper.style.paddingLeft) || 0;
+  const available = width - 2 * padding;
+  // Marketing emails often put a fixed-width, centered table inside a wide background.
+  const contentWidth = [...message.querySelectorAll("table")]
+    .filter((table) => {
+      const parent = table.parentElement;
+      return table.getAttribute("align")?.toLowerCase() === "center" ||
+        parent?.getAttribute("align")?.toLowerCase() === "center" ||
+        parent?.localName === "center" ||
+        (table.style.marginLeft === "auto" && table.style.marginRight === "auto");
+    })
+    .map((table) => {
+      const size = table.style.width || table.getAttribute("width") || "";
+      return /^\d+(?:\.\d+)?(?:px)?$/.test(size) ? parseFloat(size) : 0;
+    })
+    .filter((size) => size >= 280 && size <= available)
+    .reduce((largest, size) => Math.max(largest, size), 0);
+
+  const cropWidth = contentWidth > 0 ? Math.min(available, Math.ceil(contentWidth + 16)) : available;
+  if (!(cropWidth > 0)) return false;
+  // Keep the document's layout width while narrowing the visible area.
+  frame.setAttribute("width", String(width));
+  frame.setAttribute("height", String(height));
+  root.setAttribute("viewBox", `${(width - cropWidth) / 2} 0 ${cropWidth} ${height}`);
+  root.setAttribute("width", String(cropWidth));
+  wrapper.firstElementChild.remove();
+  wrapper.style.paddingTop = "0";
+  return true;
+}
+
+async function previewUrl(email, thumbnail = false) {
   if (!email?.screenshot) throw new Error("This capture has no preview data.");
   if (!email.screenshot.startsWith("data:image/svg+xml")) return email.screenshot;
-  if (previewUrls.has(email.id)) return previewUrls.get(email.id);
+  const cacheKey = `${email.id}:${thumbnail ? "thumbnail" : "full"}`;
+  if (previewUrls.has(cacheKey)) return previewUrls.get(cacheKey);
   const comma = email.screenshot.indexOf(",");
   if (comma < 0) throw new Error("The saved preview is malformed.");
   const metadata = email.screenshot.slice(5, comma);
@@ -34,7 +70,8 @@ async function previewUrl(email) {
   if (svg.documentElement.namespaceURI !== namespace || svg.documentElement.localName !== "svg" || svg.querySelector("parsererror")) {
     throw new Error("The saved preview is malformed.");
   }
-  const wrapper = svg.getElementsByTagNameNS(namespace, "foreignObject")[0]?.firstElementChild;
+  const frame = svg.getElementsByTagNameNS(namespace, "foreignObject")[0];
+  const wrapper = frame?.firstElementChild;
   let adjusted = false;
   if (wrapper?.style.position === "fixed" && wrapper.style.left === "-10000px") {
     for (const property of ["position", "left", "top", "z-index"]) {
@@ -44,7 +81,7 @@ async function previewUrl(email) {
   }
   // Saved SVGs retain the original message width even if their outer frame was capped.
   const message = wrapper?.lastElementChild;
-  if (wrapper?.localName === "section" && wrapper.firstElementChild?.localName === "header" && message !== wrapper.firstElementChild) {
+  if (wrapper?.localName === "section" && wrapper.firstElementChild?.localName === "header" && message?.style && message !== wrapper.firstElementChild) {
     const messageWidth = [message.style.width, message.style.minWidth]
       .filter((value) => /^\d+(?:\.\d+)?px$/.test(value))
       .reduce((maximum, value) => Math.max(maximum, parseFloat(value)), 0);
@@ -55,10 +92,11 @@ async function previewUrl(email) {
       wrapper.style.width = `${width}px`;
       adjusted = true;
     }
+    if (thumbnail && frameThumbnail(svg.documentElement, frame, wrapper, message)) adjusted = true;
   }
   if (adjusted) contents = new XMLSerializer().serializeToString(svg);
   const objectUrl = URL.createObjectURL(new Blob([contents], { type: "image/svg+xml;charset=utf-8" }));
-  previewUrls.set(email.id, objectUrl);
+  previewUrls.set(cacheKey, objectUrl);
   return objectUrl;
 }
 
@@ -67,7 +105,7 @@ async function hydratePreviews(emails) {
     const image = grid.querySelector(`img[data-preview-id="${CSS.escape(email.id)}"]`);
     if (!image) return;
     try {
-      image.src = await previewUrl(email);
+      image.src = await previewUrl(email, true);
     } catch (error) {
       image.src = chrome.runtime.getURL("icon128.png");
       image.classList.add("preview-fallback");
