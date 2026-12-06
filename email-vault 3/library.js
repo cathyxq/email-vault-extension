@@ -9,6 +9,8 @@ const empty = document.querySelector("#empty");
 const search = document.querySelector("#search");
 const companyFilter = document.querySelector("#company");
 const campaignFilter = document.querySelector("#campaign");
+const lifecycleFilter = document.querySelector("#lifecycle");
+const LIFECYCLE_TYPES = ["Welcome", "Onboarding", "Activation", "Engagement", "Feature adoption", "Upgrade / upsell", "Churn prevention", "Winback", "Promotion", "Event / webinar", "Newsletter / content", "Transactional", "Other"];
 const sort = document.querySelector("#sort");
 const dialog = document.querySelector("#detail");
 
@@ -54,6 +56,8 @@ function campaignFromLinks(links) {
 }
 
 function campaignFamily(tag) {
+  if (/^(?:EML[-_])?Bellwether(?:[-_]Editorial)?(?:[-_]Email)?(?:[-_]V\d+)?$/i.test(tag)) return "Bellwether";
+  if (/^EML[-_]WhatsNew(?:[-_].+)?$|^(?:email[-_])?what['’]?s[-_ ]new(?:[-_]issue\d+)?$/i.test(tag)) return "What's New";
   // These OpenAI recurring-image tags encode an installment number before REC_EX.
   return /^EML_FE_NTF_CN_ChatGPTImages\d+_REC_EX$/i.test(tag)
     ? "ChatGPT Images recurring"
@@ -79,7 +83,18 @@ function evidenceFor(email) {
 }
 
 function campaignFor(email) {
-  return email.campaignOverride ?? evidenceFor(email).detected;
+  return email.campaignOverride ? campaignFamily(email.campaignOverride) : evidenceFor(email).detected;
+}
+
+function lifecycleFor(email) {
+  if (LIFECYCLE_TYPES.includes(email.lifecycleOverride)) return email.lifecycleOverride;
+  const campaign = campaignFor(email);
+  const signal = `${campaign} ${email.subject}`;
+  if (/win[\s_-]?back|re[\s_-]?activat(?:ion|e)|we miss you|come back/i.test(signal)) return "Winback";
+  if (/\bwelcome\b|(?:^|[-_])welcome(?:[-_]|$)/i.test(signal)) return "Welcome";
+  if (campaign === "Bellwether") return "Engagement";
+  if (campaign === "ChatGPT Images recurring" || campaign === "What's New") return "Feature adoption";
+  return LIFECYCLE_TYPES.includes(email.lifecycleType) ? email.lifecycleType : "Other";
 }
 
 function campaignKey(email) {
@@ -181,13 +196,23 @@ async function hydratePreviews(emails) {
 function populateFilters() {
   const currentCompany = companyFilter.value;
   const currentCampaign = campaignFilter.value;
+  const currentLifecycle = lifecycleFilter.value;
   const companies = [...new Set(allEmails.map((e) => e.company).filter(Boolean))].sort();
   companyFilter.innerHTML = `<option value="">All companies</option>${companies.map((v) => `<option>${escapeHtml(v)}</option>`).join("")}`;
   companyFilter.value = companies.includes(currentCompany) ? currentCompany : "";
+  const companyEmails = allEmails.filter((email) => !companyFilter.value || email.company === companyFilter.value);
+  const stageCounts = new Map();
+  for (const email of companyEmails) {
+    const lifecycle = lifecycleFor(email);
+    stageCounts.set(lifecycle, (stageCounts.get(lifecycle) || 0) + 1);
+  }
+  lifecycleFilter.replaceChildren(new Option("All lifecycle types", ""),
+    ...LIFECYCLE_TYPES.filter((type) => stageCounts.has(type)).map((type) => new Option(`${type} (${stageCounts.get(type)})`, type)));
+  lifecycleFilter.value = stageCounts.has(currentLifecycle) ? currentLifecycle : "";
   const groups = new Map();
   let hasUntagged = false;
-  for (const email of allEmails) {
-    if (companyFilter.value && email.company !== companyFilter.value) continue;
+  for (const email of companyEmails) {
+    if (lifecycleFilter.value && lifecycleFor(email) !== lifecycleFilter.value) continue;
     const key = campaignKey(email);
     if (key === UNTAGGED) hasUntagged = true;
     else groups.set(key, companyFilter.value ? campaignFor(email) : `${email.company} · ${campaignFor(email)}`);
@@ -220,8 +245,11 @@ function visibleEmails() {
   const q = search.value.trim().toLowerCase();
   const rows = allEmails.filter((email) => {
     const detectedTags = evidenceFor(email).tags.map(({ tag }) => tag);
-    const haystack = [email.subject, email.company, email.senderName, email.senderEmail, campaignFor(email), ...detectedTags, ...(email.tags || [])].join(" ").toLowerCase();
-    return (!q || haystack.includes(q)) && (!companyFilter.value || email.company === companyFilter.value) && (!campaignFilter.value || campaignKey(email) === campaignFilter.value);
+    const lifecycle = lifecycleFor(email);
+    const haystack = [email.subject, email.company, email.senderName, email.senderEmail, campaignFor(email), lifecycle, ...detectedTags, ...(email.tags || [])].join(" ").toLowerCase();
+    return (!q || haystack.includes(q)) && (!companyFilter.value || email.company === companyFilter.value) &&
+      (!lifecycleFilter.value || lifecycle === lifecycleFilter.value) &&
+      (!campaignFilter.value || campaignKey(email) === campaignFilter.value);
   });
   return rows.sort((a, b) => sort.value === "oldest" ? a.capturedAt.localeCompare(b.capturedAt) : sort.value === "company" ? a.company.localeCompare(b.company) : b.capturedAt.localeCompare(a.capturedAt));
 }
@@ -229,7 +257,7 @@ function visibleEmails() {
 function render() {
   const rows = visibleEmails();
   document.querySelector("#count").textContent = rows.length === allEmails.length ? `${allEmails.length} saved ${allEmails.length === 1 ? "email" : "emails"}` : `${rows.length} of ${allEmails.length} emails`;
-  const filtersActive = Boolean(search.value.trim() || companyFilter.value || campaignFilter.value);
+  const filtersActive = Boolean(search.value.trim() || companyFilter.value || campaignFilter.value || lifecycleFilter.value);
   document.querySelector("#clear-filters").hidden = !filtersActive;
   empty.hidden = rows.length !== 0;
   empty.querySelector("h2").textContent = allEmails.length ? "No emails match these filters" : "No saved emails yet";
@@ -238,7 +266,8 @@ function render() {
     <article class="email-card" data-id="${email.id}" tabindex="0">
       <div class="thumbnail"><img data-preview-id="${email.id}" alt="${escapeHtml(email.subject)}"></div>
       <div class="card-content">
-        <div class="card-meta"><span class="company-pill">${escapeHtml(email.company)}</span><span style="overflow-wrap:anywhere">${escapeHtml(campaignFor(email) || "Untagged")}</span></div>
+        <div class="card-meta"><span class="company-pill">${escapeHtml(email.company)}</span><span>${escapeHtml(lifecycleFor(email))}</span></div>
+        <p style="overflow-wrap:anywhere">${escapeHtml(campaignFor(email) || "Untagged")}</p>
         <h2>${escapeHtml(email.subject)}</h2>
         <p>${escapeHtml(email.senderName)} · ${new Date(email.capturedAt).toLocaleDateString()}</p>
         ${(email.tags || []).length ? `<div class="tags">${email.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
@@ -267,6 +296,10 @@ async function openDetail(id) {
   document.querySelector("#detail-subject").textContent = email.subject;
   document.querySelector("#edit-company").value = email.company;
   document.querySelector("#edit-campaign").value = email.campaignOverride ?? "";
+  const editLifecycle = document.querySelector("#edit-lifecycle");
+  editLifecycle.replaceChildren(new Option(`Automatic (${lifecycleFor({ ...email, lifecycleOverride: null })})`, ""),
+    ...LIFECYCLE_TYPES.map((type) => new Option(type, type)));
+  editLifecycle.value = email.lifecycleOverride || "";
   document.querySelector("#edit-tags").value = (email.tags || []).join(", ");
   document.querySelector("#edit-notes").value = email.notes || "";
   const sourceLink = document.querySelector("#source-link");
@@ -312,7 +345,7 @@ function validateBackup(backup) {
       screenshot: entry.screenshot,
       tags: Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === "string") : []
     };
-    const textFields = ["senderName", "senderEmail", "emailDate", "lifecycleType", "confidence", "notes", "campaignOverride"];
+    const textFields = ["senderName", "senderEmail", "emailDate", "lifecycleType", "lifecycleOverride", "confidence", "notes", "campaignOverride"];
     for (const key of textFields) {
       if (typeof entry[key] === "string") email[key] = entry[key];
     }
@@ -381,10 +414,12 @@ vaultFile.addEventListener("change", async () => {
 
 [search, sort, campaignFilter].forEach((control) => control.addEventListener("input", render));
 companyFilter.addEventListener("input", () => { populateFilters(); render(); });
+lifecycleFilter.addEventListener("input", () => { populateFilters(); render(); });
 document.querySelector("#clear-filters").addEventListener("click", () => {
   search.value = "";
   companyFilter.value = "";
   campaignFilter.value = "";
+  lifecycleFilter.value = "";
   populateFilters();
   render();
 });
@@ -399,6 +434,7 @@ document.querySelector("#edit-form").addEventListener("submit", async (event) =>
     ...allEmails[index],
     company: document.querySelector("#edit-company").value.trim(),
     campaignOverride: document.querySelector("#edit-campaign").value.trim() || null,
+    lifecycleOverride: document.querySelector("#edit-lifecycle").value || null,
     tags: document.querySelector("#edit-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean),
     notes: document.querySelector("#edit-notes").value.trim()
   };
