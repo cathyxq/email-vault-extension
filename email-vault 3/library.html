@@ -32,10 +32,11 @@
           <div><span>Saved emails</span><strong id="email-count">0</strong></div>
         </div>
       </header>
-      <div class="search-wrap"><input id="search" type="search" placeholder="Search saved emails, companies, or campaign tags…" aria-label="Search saved emails" autocomplete="off"></div>
+      <div class="search-wrap"><input id="search" type="search" placeholder="Search saved emails, companies, lifecycles, or campaigns…" aria-label="Search saved emails" autocomplete="off"></div>
       <section class="toolbar">
-        <div class="controls">
+        <div class="controls" style="flex-wrap:wrap">
           <select id="company" aria-label="Company"><option value="">All companies</option></select>
+          <select id="lifecycle" aria-label="Lifecycle type"><option value="">All lifecycle types</option></select>
           <select id="campaign" aria-label="Campaign" style="max-width:min(35vw,320px)"><option value="">All campaigns</option></select>
           <select id="sort" aria-label="Sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="company">Company A–Z</option></select>
         </div>
@@ -67,7 +68,7 @@
   </div>
   <dialog id="detail">
     <button class="dialog-close" aria-label="Close">×</button>
-    <div class="detail-layout"><div class="detail-image-wrap"><img id="detail-image" alt="Captured email"></div><form id="edit-form" class="edit-panel"><p class="eyebrow">Saved email</p><h2 id="detail-subject"></h2><label>Company<input id="edit-company" required></label><label>Campaign override<input id="edit-campaign" maxlength="180" placeholder="Assign a campaign" aria-describedby="inference"></label><div id="inference" class="inference"></div><label>Tags<input id="edit-tags" placeholder="AI, onboarding, strong CTA"></label><label>Notes<textarea id="edit-notes" rows="4" placeholder="Why is this email useful?"></textarea></label><div class="form-actions"><button type="submit" class="primary">Save changes</button><a id="source-link" class="secondary button-link" target="_blank" rel="noreferrer">Open in Gmail</a></div><button type="button" id="delete" class="danger">Delete from library</button></form></div>
+    <div class="detail-layout"><div class="detail-image-wrap"><img id="detail-image" alt="Captured email"></div><form id="edit-form" class="edit-panel"><p class="eyebrow">Saved email</p><h2 id="detail-subject"></h2><label>Company<input id="edit-company" required></label><label>Lifecycle type<select id="edit-lifecycle"></select></label><label>Campaign override<input id="edit-campaign" maxlength="180" placeholder="Assign a campaign" aria-describedby="inference"></label><div id="inference" class="inference"></div><label>Tags<input id="edit-tags" placeholder="AI, onboarding, strong CTA"></label><label>Notes<textarea id="edit-notes" rows="4" placeholder="Why is this email useful?"></textarea></label><div class="form-actions"><button type="submit" class="primary">Save changes</button><a id="source-link" class="secondary button-link" target="_blank" rel="noreferrer">Open in Gmail</a></div><button type="button" id="delete" class="danger">Delete from library</button></form></div>
   </dialog>
   <script src="library.js"></script>
 </body>
