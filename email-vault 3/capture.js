@@ -19,12 +19,12 @@
   const clean = (value = "") => value.replace(/\s+/g, " ").trim();
   const first = (...selectors) => selectors.map((s) => document.querySelector(s)).find(Boolean);
 
-  function extractEmail() {
+  function extractEmail(target) {
     const subjectEl = first("h2.hP", "h2[data-thread-perm-id]", "[role='main'] h2");
-    const message = [...document.querySelectorAll(".adn.ads, [data-message-id]")].filter((el) => el.offsetParent !== null).at(-1);
-    const body = message?.querySelector(".a3s.aiL, .a3s") || first(".a3s.aiL", ".a3s");
-    const senderEl = message?.querySelector(".gD[email], [email]") || first(".gD[email]", "[email]");
-    const dateEl = message?.querySelector(".g3, [title*='202']") || first(".g3");
+    const message = target || [...document.querySelectorAll(".adn.ads, [data-message-id]")].filter((el) => el.offsetParent !== null).at(-1);
+    const body = message?.querySelector(".a3s.aiL, .a3s") || (target ? null : first(".a3s.aiL", ".a3s"));
+    const senderEl = message?.querySelector(".gD[email]") || (target ? null : first(".gD[email]", "[email]"));
+    const dateEl = message?.querySelector(".g3") || (target ? null : first(".g3"));
     if (!body || !subjectEl) throw new Error("Open an individual email in Gmail, then try again.");
 
     const senderEmail = senderEl?.getAttribute("email") || "";
@@ -67,7 +67,11 @@
     const images = [...root.querySelectorAll("img")];
     await Promise.all(images.map(async (img) => {
       try {
-        const response = await fetch(img.currentSrc || img.src, { credentials: "include" });
+        const response = await fetch(img.currentSrc || img.src, {
+          credentials: "same-origin",
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) throw new Error("Image unavailable.");
         const blob = await response.blob();
         const data = await new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -136,7 +140,6 @@
     bodyClone.style.overflow = "visible";
     wrapper.append(header, bodyClone);
     document.documentElement.append(wrapper);
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const height = Math.min(Math.max(wrapper.scrollHeight, 400), 16000);
     wrapper.remove();
     // The offscreen measurement position must not be baked into the image.
@@ -160,12 +163,11 @@
     });
   }
 
-  async function capture() {
-    const data = extractEmail();
+  async function capture(data = extractEmail(), bulkId) {
     const inference = inferLifecycle(data.subject, data.text, data.links);
     const screenshot = await renderScreenshot(data);
     const record = {
-      id: crypto.randomUUID(),
+      id: bulkId || crypto.randomUUID(),
       subject: data.subject,
       senderName: data.senderName,
       senderEmail: data.senderEmail,
@@ -180,10 +182,286 @@
       capturedAt: new Date().toISOString(),
       screenshot
     };
-    const response = await chrome.runtime.sendMessage({ type: "SAVE_EMAIL", email: record });
+    const response = await chrome.runtime.sendMessage({ type: "SAVE_EMAIL", email: record, skipExisting: Boolean(bulkId) });
     if (!response?.ok) throw new Error(response?.error || "Could not save email.");
-    return record;
+    return bulkId ? { duplicate: response.duplicate } : record;
   }
+
+  const main = () => document.querySelector('[role="main"]');
+  const rows = () => [...(main()?.querySelectorAll("tr.zA") || [])].filter((row) => row.getClientRects().length);
+
+  function senderQuery(value) {
+    const sender = value.trim().toLowerCase().replace(/^@/, "");
+    if (!/^(?:[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(sender)) {
+      throw new Error("Enter an email address or domain, like example.com.");
+    }
+    return sender;
+  }
+
+  function matchesSender(address, sender) {
+    address = address.trim().toLowerCase();
+    if (sender.includes("@")) return address === sender;
+    const domain = address.split("@")[1];
+    return domain === sender || Boolean(domain?.endsWith("." + sender));
+  }
+
+  function rowDetails(row) {
+    const subjectNode = row.querySelector(".bog");
+    const subject = clean(subjectNode?.textContent) || "(no subject)";
+    const addresses = [...row.querySelectorAll("[email]")].map((node) => node.getAttribute("email")).join(", ");
+    const date = row.querySelector("td.xW [title]")?.getAttribute("title") || "";
+    const thread = row.querySelector("[data-thread-id], [data-legacy-thread-id]");
+    const id = thread?.getAttribute("data-thread-id") || thread?.getAttribute("data-legacy-thread-id");
+    return { subject, addresses, key: id || JSON.stringify([subject, addresses, date]), subjectNode };
+  }
+
+  async function waitForGmail(check, message, timeout = 10000) {
+    const deadline = Date.now() + timeout;
+    do {
+      const result = check();
+      if (result) return result;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    } while (Date.now() < deadline);
+    throw new Error(message);
+  }
+
+  function currentResults() {
+    const seen = new Map();
+    return rows().map((row) => {
+      const details = rowDetails(row);
+      const occurrence = seen.get(details.key) || 0;
+      seen.set(details.key, occurrence + 1);
+      return { ...details, row, occurrence };
+    });
+  }
+
+  function isSearchPage(searchHash) {
+    try {
+      const hash = decodeURIComponent(location.hash);
+      const search = decodeURIComponent(searchHash);
+      return hash === search || (hash.startsWith(search + "/") && /^p\d+$/.test(hash.slice(search.length + 1)));
+    } catch {
+      return false;
+    }
+  }
+
+  async function captureThread(result, sender, searchHash, savedIds, shouldStop) {
+    if (!isSearchPage(searchHash)) throw new Error("Gmail left the search results. Run the search again.");
+    const live = currentResults().find((item) => item.key === result.key && item.occurrence === result.occurrence);
+    if (!live) throw new Error("A Gmail result moved. Run the search again to refresh it.");
+    const target = live.subjectNode || live.row;
+    target.click();
+    const stats = { saved: 0, skipped: 0, failed: 0 };
+    let threadHash;
+    try {
+      threadHash = await waitForGmail(() => {
+        const subject = main()?.querySelector("h2.hP, h2[data-thread-perm-id]");
+        return !isSearchPage(searchHash) && subject &&
+          (clean(subject.textContent) || "(no subject)") === result.subject && location.hash;
+      }, "Gmail did not open the expected conversation.");
+
+      const messages = await waitForGmail(() => {
+        const found = [...(main()?.querySelectorAll(".adn") || [])];
+        return found.length && found;
+      }, "Gmail did not load the messages in this conversation.");
+      for (const message of messages) {
+        if (shouldStop()) break;
+        if (location.hash !== threadHash) throw new Error("Gmail navigation changed during capture.");
+        const header = [...message.querySelectorAll(".kv, .kx, .gE")].find((element) => element.getClientRects().length);
+        if (!message.querySelector(".a3s")?.getClientRects().length) header?.click();
+        try {
+          const rendered = await waitForGmail(() => {
+            const body = message.querySelector(".a3s");
+            return body?.getClientRects().length && message.querySelector(".gD[email]");
+          }, "A message did not expand.", 2500);
+          if (!matchesSender(rendered.getAttribute("email"), sender)) continue;
+          const data = extractEmail(message);
+          const messageNode = message.matches("[data-legacy-message-id], [data-message-id]") ? message :
+            message.querySelector("[data-legacy-message-id], [data-message-id]");
+          const messageId = messageNode?.getAttribute("data-legacy-message-id") || messageNode?.getAttribute("data-message-id");
+          const identity = messageId || JSON.stringify([threadHash, data.senderEmail, data.date, data.text.slice(0, 200)]);
+          const id = "gmail:" + await stableCaptureId(identity);
+          if (savedIds.has(id)) {
+            stats.skipped++;
+            continue;
+          }
+          const saved = await capture(data, id);
+          savedIds.add(id);
+          stats[saved.duplicate ? "skipped" : "saved"]++;
+        } catch {
+          stats.failed++;
+        }
+      }
+      return stats;
+    } finally {
+      if (threadHash && location.hash === threadHash) {
+        history.back();
+        await waitForGmail(() => isSearchPage(searchHash) && currentResults().some((item) => item.key === result.key),
+          "Could not return to the same Gmail results page.");
+      }
+    }
+  }
+
+  async function stableCaptureId(identity) {
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+    return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function createImportPanel() {
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "closed" });
+    const css = new CSSStyleSheet();
+    css.replaceSync(`
+      :host{position:fixed;right:22px;bottom:18px;z-index:50;color:#f4f4ef;font:14px/1.45 system-ui}
+      details{width:min(380px,calc(100vw - 44px));background:#141514;border:1px solid #393c34;border-radius:12px;box-shadow:0 8px 36px #0007}
+      details:not([open]){width:max-content} summary{cursor:pointer;padding:12px 16px;color:#c8f36a;font-weight:700}
+      section{padding:0 16px 16px} p{margin:8px 0;color:#c2c5bc} form,.actions{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+      input[type="text"],button{font:inherit;border:1px solid #505447;border-radius:7px;padding:7px 9px}
+      input[type="text"]{flex:1;min-width:125px;background:#0b0c0b;color:#fff}
+      button{background:#252820;color:#ebf5d6;cursor:pointer} button:disabled{opacity:.5;cursor:default}
+      ul{max-height:200px;overflow:auto;list-style:none;padding:0;margin:8px 0} li{border-top:1px solid #363930;padding:7px 0}
+      label{display:flex;align-items:flex-start;gap:7px} small{display:block;color:#aeb3a7;overflow-wrap:anywhere}
+      [hidden]{display:none!important}
+    `);
+    shadow.adoptedStyleSheets = [css];
+    shadow.innerHTML = `<details><summary>Email Vault · Search Gmail</summary><section>
+      <p id="account"></p>
+      <form><input type="text" required aria-label="Sender email or domain" placeholder="Sender email or domain"><button>Search</button></form>
+      <p>Opening conversations may mark them as read. Captures are stored in this browser.</p>
+      <p id="progress" role="status"></p><ul aria-label="Gmail conversations"></ul>
+      <div class="actions" hidden><button id="selected">Capture selected</button><button id="all">Capture all results</button><button id="stop" hidden>Stop</button></div>
+    </section></details>`;
+    const get = (selector) => shadow.querySelector(selector);
+    const form = get("form");
+    const progress = get("#progress");
+    const list = get("ul");
+    const actions = get(".actions");
+    const selected = get("#selected");
+    const all = get("#all");
+    const stop = get("#stop");
+    let sender = "";
+    let searchHash = "";
+    let results = [];
+    let running = false;
+    let stopped = false;
+
+    const account = document.querySelector('[aria-label*="Google Account"]')?.getAttribute("aria-label");
+    get("#account").textContent = account?.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0] ||
+      `Current Gmail account · slot ${location.pathname.match(/\/u\/(\d+)/)?.[1] || "0"}`;
+
+    function syncButtons() {
+      selected.disabled = running || !list.querySelector("input:checked");
+      all.disabled = running || !results.length;
+      form.querySelector("button").disabled = running;
+      stop.hidden = !running;
+    }
+
+    function renderResults() {
+      results = currentResults();
+      list.replaceChildren(...results.map((result, index) => {
+        const item = document.createElement("li");
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        const copy = document.createElement("span");
+        const address = document.createElement("small");
+        box.type = "checkbox";
+        box.value = String(index);
+        copy.textContent = result.subject;
+        address.textContent = result.addresses;
+        copy.append(address);
+        label.append(box, copy);
+        item.append(label);
+        return item;
+      }));
+      actions.hidden = !results.length;
+      syncButtons();
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (running) return;
+      try {
+        sender = senderQuery(get("input[type=text]").value);
+        // Validate the sender before constructing the URL; Gmail handles the search itself.
+        searchHash = "#search/" + encodeURIComponent("from:" + sender);
+        running = true;
+        results = [];
+        list.replaceChildren();
+        actions.hidden = true;
+        syncButtons();
+        progress.textContent = "Searching Gmail…";
+        location.hash = searchHash;
+        await waitForGmail(() => {
+          const query = document.querySelector('input[name="q"]')?.value.trim();
+          const empty = /no (messages|conversations) (matched|found)/i.test(main()?.textContent || "");
+          return isSearchPage(searchHash) && query === "from:" + sender && (rows().length || empty);
+        }, "Gmail search hasn’t finished. Check the results, then select Search again.");
+        renderResults();
+        progress.textContent = results.length
+          ? `${results.length} conversations on this page. Choose which to capture.`
+          : "No conversations found.";
+      } catch (error) {
+        progress.textContent = error.message;
+      } finally {
+        running = false;
+        syncButtons();
+      }
+    });
+
+    async function importResults(allPages) {
+      if (running || !results.length) return;
+      let page = allPages ? results : [...list.querySelectorAll("input:checked")].map((box) => results[Number(box.value)]);
+      if (!page.length) return;
+      running = true;
+      stopped = false;
+      syncButtons();
+      const savedIds = new Set();
+      const visitedPages = new Set();
+      const totals = { saved: 0, skipped: 0, failed: 0 };
+      const summary = () => `${totals.saved} saved · ${totals.skipped} already saved · ${totals.failed} failed`;
+      try {
+        while (page.length && !stopped) {
+          const pageKey = JSON.stringify(page.map((result) => result.key));
+          if (visitedPages.has(pageKey)) throw new Error("Gmail repeated the results page.");
+          visitedPages.add(pageKey);
+          for (const result of page) {
+            if (stopped) break;
+            progress.textContent = `Capturing… ${summary()}`;
+            const stats = await captureThread(result, sender, searchHash, savedIds, () => stopped);
+            for (const key of Object.keys(totals)) totals[key] += stats[key];
+          }
+          if (!allPages || stopped) break;
+          const next = [...document.querySelectorAll('[aria-label="Older"], [data-tooltip="Older"], [aria-label="Next page"]')]
+            .find((button) => button.getClientRects().length && !button.closest('[aria-disabled="true"], [disabled]'));
+          if (!next) break;
+          next.click();
+          page = await waitForGmail(() => {
+            const visible = currentResults();
+            return visible.length && JSON.stringify(visible.map((result) => result.key)) !== pageKey && visible;
+          }, "Gmail did not advance to the next results page.");
+        }
+        progress.textContent = `${stopped ? "Stopped." : "Finished."} ${summary()}`;
+      } catch (error) {
+        progress.textContent = `${summary()}. ${error.message}`;
+      } finally {
+        running = false;
+        if (isSearchPage(searchHash)) renderResults();
+        else {
+          results = [];
+          actions.hidden = true;
+        }
+        syncButtons();
+      }
+    }
+
+    list.addEventListener("change", syncButtons);
+    selected.addEventListener("click", () => importResults(false));
+    all.addEventListener("click", () => importResults(true));
+    stop.addEventListener("click", () => { stopped = true; });
+    document.body.append(host);
+  }
+
+  createImportPanel();
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type !== "CAPTURE_EMAIL") return;
