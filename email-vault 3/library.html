@@ -32,7 +32,11 @@
           <div><span>Saved emails</span><strong id="email-count">0</strong></div>
         </div>
       </header>
-      <div class="search-wrap"><input id="search" type="search" placeholder="Search saved emails, companies, lifecycles, or campaigns…" aria-label="Search saved emails" autocomplete="off"></div>
+      <div class="search-wrap" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+        <input id="search" type="search" placeholder="Search saved emails, companies, lifecycles, or campaigns…" aria-label="Search saved emails" autocomplete="off" style="flex:1 1 240px">
+        <button type="button" class="secondary" id="open-gmail-search">Search Gmail</button>
+      </div>
+      <p id="gmail-search-status" class="status" role="status" hidden></p>
       <section class="toolbar">
         <div class="controls" style="flex-wrap:wrap">
           <select id="company" aria-label="Company"><option value="">All companies</option></select>
