@@ -113,7 +113,8 @@
   }
 
   async function renderScreenshot(email) {
-    const width = Math.min(Math.max(email.body.scrollWidth, 620), 920);
+    const padding = 32;
+    const width = Math.ceil(Math.max(email.body.scrollWidth, email.body.getBoundingClientRect().width, 620) + 2 * padding);
     const bodyClone = email.body.cloneNode(true);
     inlineStyles(email.body, bodyClone);
     await inlineImages(bodyClone);
@@ -125,7 +126,7 @@
     });
 
     const wrapper = document.createElement("section");
-    wrapper.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;background:#fff;color:#202124;padding:32px;box-sizing:border-box;font-family:Arial,sans-serif;z-index:-1`;
+    wrapper.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;background:#fff;color:#202124;padding:${padding}px;box-sizing:border-box;font-family:Arial,sans-serif;z-index:-1`;
     const header = document.createElement("header");
     header.style.cssText = "border-bottom:1px solid #e7e7e5;padding:0 0 22px;margin:0 0 26px";
     header.innerHTML = `<h1 style="font:600 24px/1.3 Arial,sans-serif;margin:0 0 12px;color:#202124"></h1><div style="font:14px/1.5 Arial,sans-serif;color:#5f6368"></div>`;
