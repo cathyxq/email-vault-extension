@@ -190,12 +190,28 @@
   const main = () => document.querySelector('[role="main"]');
   const rows = () => [...(main()?.querySelectorAll("tr.zA") || [])].filter((row) => row.getClientRects().length);
 
-  function senderQuery(value) {
-    const sender = value.trim().toLowerCase().replace(/^@/, "");
-    if (!/^(?:[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(sender)) {
-      throw new Error("Enter an email address or domain, like example.com.");
+  function parseSenders(value) {
+    const senders = [...new Set(value.trim().toLowerCase().split(/[\s,;]+/).filter(Boolean).map((part) => part.replace(/^@/, "")))];
+    const valid = /^(?:[a-z0-9.!#$%&'*+/=?^_`|~-]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+    if (!senders.length || senders.some((sender) => !valid.test(sender))) {
+      throw new Error("Enter sender addresses or domains separated by commas or spaces.");
     }
-    return sender;
+    return senders;
+  }
+
+  function gmailQuery(senders) {
+    const terms = senders.map((sender) => "from:" + sender).join(" ");
+    return senders.length > 1 ? "{" + terms + "}" : terms;
+  }
+
+  function currentSearchQuery() {
+    const encoded = location.hash.match(/^#search\/([^/]+)(?:\/p\d+)?$/)?.[1];
+    if (!encoded) return "";
+    try {
+      return decodeURIComponent(encoded.replace(/\+/g, " ")).trim().replace(/\s+/g, " ");
+    } catch {
+      return "";
+    }
   }
 
   function matchesSender(address, sender) {
@@ -235,18 +251,12 @@
     });
   }
 
-  function isSearchPage(searchHash) {
-    try {
-      const hash = decodeURIComponent(location.hash);
-      const search = decodeURIComponent(searchHash);
-      return hash === search || (hash.startsWith(search + "/") && /^p\d+$/.test(hash.slice(search.length + 1)));
-    } catch {
-      return false;
-    }
+  function isSearchPage(query) {
+    return currentSearchQuery() === query;
   }
 
-  async function captureThread(result, sender, searchHash, savedIds, shouldStop) {
-    if (!isSearchPage(searchHash)) throw new Error("Gmail left the search results. Run the search again.");
+  async function captureThread(result, senders, query, savedIds, shouldStop) {
+    if (!isSearchPage(query)) throw new Error("Gmail left the search results. Run the search again.");
     const live = currentResults().find((item) => item.key === result.key && item.occurrence === result.occurrence);
     if (!live) throw new Error("A Gmail result moved. Run the search again to refresh it.");
     const target = live.subjectNode || live.row;
@@ -256,7 +266,7 @@
     try {
       threadHash = await waitForGmail(() => {
         const subject = main()?.querySelector("h2.hP, h2[data-thread-perm-id]");
-        return !isSearchPage(searchHash) && subject &&
+        return !isSearchPage(query) && subject &&
           (clean(subject.textContent) || "(no subject)") === result.subject && location.hash;
       }, "Gmail did not open the expected conversation.");
 
@@ -274,7 +284,7 @@
             const body = message.querySelector(".a3s");
             return body?.getClientRects().length && message.querySelector(".gD[email]");
           }, "A message did not expand.", 2500);
-          if (!matchesSender(rendered.getAttribute("email"), sender)) continue;
+          if (!senders.some((sender) => matchesSender(rendered.getAttribute("email"), sender))) continue;
           const data = extractEmail(message);
           const messageNode = message.matches("[data-legacy-message-id], [data-message-id]") ? message :
             message.querySelector("[data-legacy-message-id], [data-message-id]");
@@ -296,7 +306,7 @@
     } finally {
       if (threadHash && location.hash === threadHash) {
         history.back();
-        await waitForGmail(() => isSearchPage(searchHash) && currentResults().some((item) => item.key === result.key),
+        await waitForGmail(() => isSearchPage(query) && currentResults().some((item) => item.key === result.key),
           "Could not return to the same Gmail results page.");
       }
     }
@@ -326,7 +336,7 @@
     shadow.adoptedStyleSheets = [css];
     shadow.innerHTML = `<details><summary>Email Vault · Search Gmail</summary><section>
       <p id="account"></p>
-      <form><input type="text" required aria-label="Sender email or domain" placeholder="Sender email or domain"><button>Search</button></form>
+      <form><input type="text" aria-label="Sender addresses or domains" placeholder="example.com, hello@brand.com"><button type="button" id="search-senders">Search</button></form>
       <p>Opening conversations may mark them as read. Captures are stored in this browser.</p>
       <p id="progress" role="status"></p><ul aria-label="Gmail conversations"></ul>
       <div class="actions" hidden><button id="selected">Capture selected</button><button id="all">Capture all results</button><button id="stop" hidden>Stop</button></div>
@@ -339,8 +349,10 @@
     const selected = get("#selected");
     const all = get("#all");
     const stop = get("#stop");
-    let sender = "";
-    let searchHash = "";
+    const input = get("input[type=text]");
+    const searchButton = get("#search-senders");
+    let senders = [];
+    let query = "";
     let results = [];
     let running = false;
     let stopped = false;
@@ -352,7 +364,7 @@
     function syncButtons() {
       selected.disabled = running || !list.querySelector("input:checked");
       all.disabled = running || !results.length;
-      form.querySelector("button").disabled = running;
+      searchButton.disabled = running;
       stop.hidden = !running;
     }
 
@@ -377,35 +389,63 @@
       syncButtons();
     }
 
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    async function searchSenders(value, mayReload = true) {
       if (running) return;
       try {
-        sender = senderQuery(get("input[type=text]").value);
-        // Validate the sender before constructing the URL; Gmail handles the search itself.
-        searchHash = "#search/" + encodeURIComponent("from:" + sender);
+        senders = parseSenders(value);
+        query = gmailQuery(senders);
+        const oldRows = new Set(rows());
+        const alreadyOnSearch = isSearchPage(query) && !/\/p\d+$/.test(location.hash);
         running = true;
         results = [];
         list.replaceChildren();
         actions.hidden = true;
         syncButtons();
         progress.textContent = "Searching Gmail…";
-        location.hash = searchHash;
+        if (!alreadyOnSearch) location.hash = "#search/" + encodeURIComponent(query);
         await waitForGmail(() => {
-          const query = document.querySelector('input[name="q"]')?.value.trim();
-          const empty = /no (messages|conversations) (matched|found)/i.test(main()?.textContent || "");
-          return isSearchPage(searchHash) && query === "from:" + sender && (rows().length || empty);
+          const visible = rows();
+          const searchBox = document.querySelector('input[name="q"]')?.value.trim().replace(/\s+/g, " ");
+          const empty = /no (messages|conversations|emails) (matched|found)/i.test(main()?.textContent || "");
+          return isSearchPage(query) && (visible.length
+            ? alreadyOnSearch || searchBox === query || visible.some((row) => !oldRows.has(row))
+            : empty);
         }, "Gmail search hasn’t finished. Check the results, then select Search again.");
         renderResults();
         progress.textContent = results.length
           ? `${results.length} conversations on this page. Choose which to capture.`
           : "No conversations found.";
       } catch (error) {
+        if (running && mayReload && isSearchPage(query)) {
+          // Gmail sometimes leaves the previous results on screen after a hash change.
+          // Reload the search URL once and resume the review panel on the new page.
+          try {
+            sessionStorage.setItem("emailVaultPendingSearch", JSON.stringify({ value, query }));
+            progress.textContent = "Refreshing Gmail search…";
+            location.reload();
+            return;
+          } catch {
+            // Display the original search error if tab storage is unavailable.
+          }
+        }
         progress.textContent = error.message;
       } finally {
         running = false;
         syncButtons();
       }
+    }
+
+    input.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      searchSenders(input.value);
+    });
+    input.addEventListener("keyup", (event) => event.stopPropagation());
+    searchButton.addEventListener("click", () => searchSenders(input.value));
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      searchSenders(input.value);
     });
 
     async function importResults(allPages) {
@@ -427,7 +467,7 @@
           for (const result of page) {
             if (stopped) break;
             progress.textContent = `Capturing… ${summary()}`;
-            const stats = await captureThread(result, sender, searchHash, savedIds, () => stopped);
+            const stats = await captureThread(result, senders, query, savedIds, () => stopped);
             for (const key of Object.keys(totals)) totals[key] += stats[key];
           }
           if (!allPages || stopped) break;
@@ -445,7 +485,7 @@
         progress.textContent = `${summary()}. ${error.message}`;
       } finally {
         running = false;
-        if (isSearchPage(searchHash)) renderResults();
+        if (isSearchPage(query)) renderResults();
         else {
           results = [];
           actions.hidden = true;
@@ -459,6 +499,17 @@
     all.addEventListener("click", () => importResults(true));
     stop.addEventListener("click", () => { stopped = true; });
     document.body.append(host);
+    try {
+      const pending = JSON.parse(sessionStorage.getItem("emailVaultPendingSearch") || "null");
+      sessionStorage.removeItem("emailVaultPendingSearch");
+      if (pending && isSearchPage(pending.query)) {
+        get("details").open = true;
+        input.value = pending.value;
+        searchSenders(input.value, false);
+      }
+    } catch {
+      // The panel can still be used when tab storage is unavailable.
+    }
   }
 
   createImportPanel();
