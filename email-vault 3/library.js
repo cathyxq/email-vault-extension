@@ -35,12 +35,28 @@ async function previewUrl(email) {
     throw new Error("The saved preview is malformed.");
   }
   const wrapper = svg.getElementsByTagNameNS(namespace, "foreignObject")[0]?.firstElementChild;
+  let adjusted = false;
   if (wrapper?.style.position === "fixed" && wrapper.style.left === "-10000px") {
     for (const property of ["position", "left", "top", "z-index"]) {
       wrapper.style.removeProperty(property);
     }
-    contents = new XMLSerializer().serializeToString(svg);
+    adjusted = true;
   }
+  // Saved SVGs retain the original message width even if their outer frame was capped.
+  const message = wrapper?.lastElementChild;
+  if (wrapper?.localName === "section" && wrapper.firstElementChild?.localName === "header" && message !== wrapper.firstElementChild) {
+    const messageWidth = [message.style.width, message.style.minWidth]
+      .filter((value) => /^\d+(?:\.\d+)?px$/.test(value))
+      .reduce((maximum, value) => Math.max(maximum, parseFloat(value)), 0);
+    const padding = (parseFloat(wrapper.style.paddingLeft) || 0) + (parseFloat(wrapper.style.paddingRight) || 0);
+    const width = Math.ceil(messageWidth + padding);
+    if (messageWidth > 0 && width > Number(svg.documentElement.getAttribute("width"))) {
+      svg.documentElement.setAttribute("width", String(width));
+      wrapper.style.width = `${width}px`;
+      adjusted = true;
+    }
+  }
+  if (adjusted) contents = new XMLSerializer().serializeToString(svg);
   const objectUrl = URL.createObjectURL(new Blob([contents], { type: "image/svg+xml;charset=utf-8" }));
   previewUrls.set(email.id, objectUrl);
   return objectUrl;
