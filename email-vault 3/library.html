@@ -41,6 +41,14 @@
         </div>
       </section>
       <div class="results-line"><span id="count"></span><button id="clear-filters" hidden>Clear filters</button></div>
+      <div class="results-line" aria-label="Vault backup and transfer">
+        <span id="transfer-status" role="status"></span>
+        <div>
+          <button type="button" class="secondary" id="export-vault">Export vault</button>
+          <button type="button" class="secondary" id="import-vault">Import vault</button>
+          <input id="vault-file" type="file" accept=".json,application/json" hidden>
+        </div>
+      </div>
       <section id="empty" class="empty" hidden><div class="empty-icon">✦</div><h2>No saved emails yet</h2><p>Open a message in Gmail and use Email Vault to capture it.</p></section>
       <section id="grid" class="email-grid"></section>
     </main>
