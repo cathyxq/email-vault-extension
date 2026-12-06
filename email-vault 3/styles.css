@@ -80,7 +80,7 @@ button, .button-link { border: 0; border-radius: 9px; padding: 11px 16px; font-w
 .email-card { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.26); cursor: pointer; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
 .email-card:hover, .email-card:focus { transform: translateY(-3px); border-color: rgba(201,255,90,.7); outline: none; box-shadow: 0 18px 40px rgba(0,0,0,.42), 0 0 0 1px rgba(201,255,90,.08); }
 .thumbnail { height: 370px; overflow: hidden; border-bottom: 1px solid var(--line); background: #f4f4f0; }
-.thumbnail img { display: block; width: 100%; height: auto; min-height: 100%; object-fit: cover; object-position: top; }
+.thumbnail img { display: block; width: 100%; height: auto; margin-inline: auto; }
 .thumbnail img:not([src]) { opacity: 0; }
 .thumbnail .preview-fallback, .detail-image-wrap .preview-fallback { width: 72px; min-height: 0; margin: 90px auto; object-fit: contain; opacity: .7; }
 .card-content { padding: 13px 14px 15px; }
