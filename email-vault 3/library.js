@@ -24,9 +24,22 @@ async function previewUrl(email) {
   let contents;
   if (metadata.includes(";base64")) {
     const binary = atob(payload);
-    contents = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    contents = new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
   } else {
     contents = decodeURIComponent(payload);
+  }
+  // Older captures stored the temporary offscreen wrapper inside the SVG.
+  const svg = new DOMParser().parseFromString(contents, "image/svg+xml");
+  const namespace = "http://www.w3.org/2000/svg";
+  if (svg.documentElement.namespaceURI !== namespace || svg.documentElement.localName !== "svg" || svg.querySelector("parsererror")) {
+    throw new Error("The saved preview is malformed.");
+  }
+  const wrapper = svg.getElementsByTagNameNS(namespace, "foreignObject")[0]?.firstElementChild;
+  if (wrapper?.style.position === "fixed" && wrapper.style.left === "-10000px") {
+    for (const property of ["position", "left", "top", "z-index"]) {
+      wrapper.style.removeProperty(property);
+    }
+    contents = new XMLSerializer().serializeToString(svg);
   }
   const objectUrl = URL.createObjectURL(new Blob([contents], { type: "image/svg+xml;charset=utf-8" }));
   previewUrls.set(email.id, objectUrl);
