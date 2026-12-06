@@ -422,4 +422,55 @@ document.querySelector("#delete").addEventListener("click", async () => {
 
 window.addEventListener("unload", () => previewUrls.forEach((url) => URL.revokeObjectURL(url)));
 
+const syncStatusNode = document.querySelector("#sync-status");
+const syncButtons = {
+  SYNC_SIGN_IN: document.querySelector("#sync-sign-in"),
+  SYNC_ENABLE: document.querySelector("#sync-enable"),
+  SYNC_NOW: document.querySelector("#sync-now"),
+  SYNC_SIGN_OUT: document.querySelector("#sync-sign-out")
+};
+let syncBusy = false;
+let lastCloudUpdate = null;
+
+async function syncAction(type = "SYNC_STATUS") {
+  if (syncBusy) return;
+  const interactive = type !== "SYNC_STATUS";
+  if (interactive) {
+    syncBusy = true;
+    Object.values(syncButtons).forEach((button) => { button.disabled = true; });
+    syncStatusNode.textContent = "Working…";
+  }
+  try {
+    const response = await chrome.runtime.sendMessage({ type });
+    if (!response?.ok) throw new Error(response?.error || "Sync status is unavailable.");
+    const status = response.status;
+    document.querySelector("#sync-redirect").textContent = status.redirectUrl;
+    syncButtons.SYNC_SIGN_IN.hidden = status.signedIn;
+    syncButtons.SYNC_SIGN_OUT.hidden = !status.signedIn;
+    syncButtons.SYNC_ENABLE.hidden = !status.signedIn || status.enabled;
+    syncButtons.SYNC_NOW.hidden = !status.enabled;
+    const account = status.email || "Google account";
+    const message = !status.signedIn ? "Sync is signed out." :
+      !status.enabled ? `Signed in as ${account}. Sync is off.` :
+      status.lastSync ? `Sync on for ${account} · Last synced ${new Date(status.lastSync).toLocaleString()}.` :
+      `Sync on for ${account} · Waiting for the first sync.`;
+    syncStatusNode.textContent = status.error ? `${message} ${status.error}` : message;
+    if (!dialog.open && (type === "SYNC_NOW" || lastCloudUpdate !== status.cloudUpdate)) {
+      lastCloudUpdate = status.cloudUpdate;
+      await load();
+    }
+  } catch (error) {
+    syncStatusNode.textContent = error.message;
+  } finally {
+    if (interactive) {
+      syncBusy = false;
+      Object.values(syncButtons).forEach((button) => { button.disabled = false; });
+    }
+  }
+}
+
+Object.entries(syncButtons).forEach(([type, button]) => button.addEventListener("click", () => syncAction(type)));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncAction(); });
+setInterval(() => { if (!document.hidden) syncAction(); }, 15000);
 load().catch((error) => { transferStatus.textContent = error.message; });
+syncAction();
