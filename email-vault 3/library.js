@@ -1,17 +1,83 @@
-const LIFECYCLE_TYPES = ["Welcome", "Onboarding", "Activation", "Feature adoption", "Upgrade / upsell", "Churn prevention", "Winback", "Promotion", "Event / webinar", "Newsletter / content", "Transactional", "Other"];
 let allEmails = [];
 let selectedId = null;
 const previewUrls = new Map();
+const campaignEvidence = new Map();
+const UNTAGGED = "untagged";
 
 const grid = document.querySelector("#grid");
 const empty = document.querySelector("#empty");
 const search = document.querySelector("#search");
 const companyFilter = document.querySelector("#company");
-const typeFilter = document.querySelector("#type");
+const campaignFilter = document.querySelector("#campaign");
 const sort = document.querySelector("#sort");
 const dialog = document.querySelector("#detail");
 
 const escapeHtml = (value = "") => value.replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[char]));
+
+function readSvgText(capture) {
+  const comma = capture.indexOf(",");
+  if (comma < 0) throw new Error("The saved preview is malformed.");
+  const payload = capture.slice(comma + 1);
+  if (!capture.slice(0, comma).includes(";base64")) return decodeURIComponent(payload);
+  return new TextDecoder().decode(Uint8Array.from(atob(payload), (byte) => byte.charCodeAt(0)));
+}
+
+function campaignFromLinks(links) {
+  const tags = new Map();
+  for (const { href, label } of links) {
+    let url;
+    try { url = new URL(href); } catch { continue; }
+    if (!["https:", "http:"].includes(url.protocol)) continue;
+    const feedback = /feedback|was this helpful|rate this email/i.test(label + " " + url.pathname);
+    // Gmail and some mail platforms wrap the original destination in another URL.
+    for (let depth = 0; depth < 3 && url; depth++) {
+      for (const [parameter, value] of url.searchParams) {
+        const key = parameter.toLowerCase();
+        if (key !== "utm_campaign" && key !== "campaign") continue;
+        const tag = value.trim();
+        if (!tag || tag.length > 180 || /[\u0000-\u001f\u007f]/.test(tag)) continue;
+        const score = (feedback ? 4 : 0) + (key === "utm_campaign" ? 2 : 1);
+        const previous = tags.get(tag);
+        if (!previous || score > previous.score) tags.set(tag, { tag, key, score });
+      }
+      const redirect = ["url", "q", "redirect_url", "destination"]
+        .map((parameter) => url.searchParams.get(parameter))
+        .find((value) => /^https?:\/\//i.test(value || ""));
+      try { url = redirect ? new URL(redirect) : null; } catch { url = null; }
+    }
+  }
+  const ranked = [...tags.values()].sort((a, b) => b.score - a.score);
+  const best = ranked[0];
+  const ambiguous = Boolean(best && ranked[1]?.score === best.score);
+  return { detected: ambiguous ? "" : best?.tag || "", tags: ranked, ambiguous };
+}
+
+function evidenceFor(email) {
+  if (!campaignEvidence.has(email.id)) {
+    let links = [];
+    if (email.screenshot?.startsWith("data:image/svg+xml")) {
+      try {
+        const snapshot = new DOMParser().parseFromString(readSvgText(email.screenshot), "image/svg+xml");
+        links = [...snapshot.querySelectorAll("a[href]")].map((link) => ({
+          href: link.getAttribute("href"), label: link.textContent || ""
+        }));
+      } catch {
+        // A damaged or image-only capture can still be assigned manually.
+      }
+    }
+    campaignEvidence.set(email.id, campaignFromLinks(links));
+  }
+  return campaignEvidence.get(email.id);
+}
+
+function campaignFor(email) {
+  return email.campaignOverride ?? evidenceFor(email).detected;
+}
+
+function campaignKey(email) {
+  const campaign = campaignFor(email);
+  return campaign ? JSON.stringify([email.company, campaign]) : UNTAGGED;
+}
 
 function frameThumbnail(root, frame, wrapper, message) {
   const width = Number(root.getAttribute("width"));
@@ -53,17 +119,7 @@ async function previewUrl(email, thumbnail = false) {
   if (!email.screenshot.startsWith("data:image/svg+xml")) return email.screenshot;
   const cacheKey = `${email.id}:${thumbnail ? "thumbnail" : "full"}`;
   if (previewUrls.has(cacheKey)) return previewUrls.get(cacheKey);
-  const comma = email.screenshot.indexOf(",");
-  if (comma < 0) throw new Error("The saved preview is malformed.");
-  const metadata = email.screenshot.slice(5, comma);
-  const payload = email.screenshot.slice(comma + 1);
-  let contents;
-  if (metadata.includes(";base64")) {
-    const binary = atob(payload);
-    contents = new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
-  } else {
-    contents = decodeURIComponent(payload);
-  }
+  let contents = readSvgText(email.screenshot);
   // Older captures stored the temporary offscreen wrapper inside the SVG.
   const svg = new DOMParser().parseFromString(contents, "image/svg+xml");
   const namespace = "http://www.w3.org/2000/svg";
@@ -116,36 +172,37 @@ async function hydratePreviews(emails) {
 
 function populateFilters() {
   const currentCompany = companyFilter.value;
-  const currentType = typeFilter.value;
+  const currentCampaign = campaignFilter.value;
   const companies = [...new Set(allEmails.map((e) => e.company).filter(Boolean))].sort();
-  const types = [...new Set(allEmails.map((e) => e.lifecycleType).filter(Boolean))].sort();
   companyFilter.innerHTML = `<option value="">All companies</option>${companies.map((v) => `<option>${escapeHtml(v)}</option>`).join("")}`;
-  typeFilter.innerHTML = `<option value="">All lifecycle types</option>${types.map((v) => `<option>${escapeHtml(v)}</option>`).join("")}`;
   companyFilter.value = companies.includes(currentCompany) ? currentCompany : "";
-  typeFilter.value = types.includes(currentType) ? currentType : "";
+  const groups = new Map();
+  let hasUntagged = false;
+  for (const email of allEmails) {
+    if (companyFilter.value && email.company !== companyFilter.value) continue;
+    const key = campaignKey(email);
+    if (key === UNTAGGED) hasUntagged = true;
+    else groups.set(key, companyFilter.value ? campaignFor(email) : `${email.company} · ${campaignFor(email)}`);
+  }
+  const options = [...groups].sort((a, b) => a[1].localeCompare(b[1]));
+  if (hasUntagged) options.push([UNTAGGED, "Untagged"]);
+  campaignFilter.replaceChildren(new Option("All campaigns", ""), ...options.map(([key, label]) => new Option(label, key)));
+  campaignFilter.value = options.some(([key]) => key === currentCampaign) ? currentCampaign : "";
   document.querySelector("#company-count").textContent = companies.length;
-  document.querySelector("#type-count").textContent = types.length;
+  document.querySelector("#campaign-count").textContent = new Set(allEmails.map(campaignKey).filter((key) => key !== UNTAGGED)).size;
   document.querySelector("#email-count").textContent = allEmails.length;
-  renderNavigation(companies, types);
+  renderNavigation(companies);
 }
 
-function renderNavigation(companies, types) {
+function renderNavigation(companies) {
   const companyButtons = companies.map((company) => {
     const count = allEmails.filter((email) => email.company === company).length;
     return `<button class="side-folder ${companyFilter.value === company ? "active" : ""}" data-value="${escapeHtml(company)}"><span>□</span><span>${escapeHtml(company)}</span><b>${count}</b></button>`;
   }).join("");
   document.querySelector("#sidebar-companies").innerHTML = companyButtons || "<span class='folder-empty'>Captured companies appear here.</span>";
 
-  const chipValues = ["", ...types];
-  document.querySelector("#type-chips").innerHTML = chipValues.map((type) => `<button class="filter-chip ${typeFilter.value === type ? "active" : ""}" data-value="${escapeHtml(type)}">${escapeHtml(type || "All")}</button>`).join("");
-
   document.querySelectorAll(".side-folder").forEach((folder) => folder.addEventListener("click", () => {
     companyFilter.value = companyFilter.value === folder.dataset.value ? "" : folder.dataset.value;
-    populateFilters();
-    render();
-  }));
-  document.querySelectorAll(".filter-chip").forEach((chip) => chip.addEventListener("click", () => {
-    typeFilter.value = chip.dataset.value;
     populateFilters();
     render();
   }));
@@ -154,8 +211,9 @@ function renderNavigation(companies, types) {
 function visibleEmails() {
   const q = search.value.trim().toLowerCase();
   const rows = allEmails.filter((email) => {
-    const haystack = [email.subject, email.company, email.senderName, email.senderEmail, email.lifecycleType, ...(email.tags || [])].join(" ").toLowerCase();
-    return (!q || haystack.includes(q)) && (!companyFilter.value || email.company === companyFilter.value) && (!typeFilter.value || email.lifecycleType === typeFilter.value);
+    const detectedTags = evidenceFor(email).tags.map(({ tag }) => tag);
+    const haystack = [email.subject, email.company, email.senderName, email.senderEmail, campaignFor(email), ...detectedTags, ...(email.tags || [])].join(" ").toLowerCase();
+    return (!q || haystack.includes(q)) && (!companyFilter.value || email.company === companyFilter.value) && (!campaignFilter.value || campaignKey(email) === campaignFilter.value);
   });
   return rows.sort((a, b) => sort.value === "oldest" ? a.capturedAt.localeCompare(b.capturedAt) : sort.value === "company" ? a.company.localeCompare(b.company) : b.capturedAt.localeCompare(a.capturedAt));
 }
@@ -163,16 +221,16 @@ function visibleEmails() {
 function render() {
   const rows = visibleEmails();
   document.querySelector("#count").textContent = rows.length === allEmails.length ? `${allEmails.length} saved ${allEmails.length === 1 ? "email" : "emails"}` : `${rows.length} of ${allEmails.length} emails`;
-  const filtersActive = Boolean(search.value.trim() || companyFilter.value || typeFilter.value);
+  const filtersActive = Boolean(search.value.trim() || companyFilter.value || campaignFilter.value);
   document.querySelector("#clear-filters").hidden = !filtersActive;
   empty.hidden = rows.length !== 0;
   empty.querySelector("h2").textContent = allEmails.length ? "No emails match these filters" : "No saved emails yet";
-  empty.querySelector("p").textContent = allEmails.length ? "Try another company, lifecycle type, or search term." : "Open a message in Gmail and use Email Vault to capture it.";
+  empty.querySelector("p").textContent = allEmails.length ? "Try another company, campaign, or search term." : "Open a message in Gmail and use Email Vault to capture it.";
   grid.innerHTML = rows.map((email) => `
     <article class="email-card" data-id="${email.id}" tabindex="0">
       <div class="thumbnail"><img data-preview-id="${email.id}" alt="${escapeHtml(email.subject)}"></div>
       <div class="card-content">
-        <div class="card-meta"><span class="company-pill">${escapeHtml(email.company)}</span><span>${escapeHtml(email.lifecycleType)}</span></div>
+        <div class="card-meta"><span class="company-pill">${escapeHtml(email.company)}</span><span style="overflow-wrap:anywhere">${escapeHtml(campaignFor(email) || "Untagged")}</span></div>
         <h2>${escapeHtml(email.subject)}</h2>
         <p>${escapeHtml(email.senderName)} · ${new Date(email.capturedAt).toLocaleDateString()}</p>
         ${(email.tags || []).length ? `<div class="tags">${email.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
@@ -200,12 +258,16 @@ async function openDetail(id) {
   }
   document.querySelector("#detail-subject").textContent = email.subject;
   document.querySelector("#edit-company").value = email.company;
-  document.querySelector("#edit-type").innerHTML = LIFECYCLE_TYPES.map((type) => `<option ${type === email.lifecycleType ? "selected" : ""}>${type}</option>`).join("");
+  document.querySelector("#edit-campaign").value = email.campaignOverride ?? "";
   document.querySelector("#edit-tags").value = (email.tags || []).join(", ");
   document.querySelector("#edit-notes").value = email.notes || "";
   document.querySelector("#source-link").href = email.sourceUrl;
-  const clues = (email.inferenceClues || []).join(", ");
-  document.querySelector("#inference").textContent = `Auto-classification confidence: ${email.confidence || "unknown"}${clues ? ` · Clues: ${clues}` : ""}`;
+  const evidence = evidenceFor(email);
+  const linkTags = evidence.tags.map(({ key, tag }) => `${key}=${tag}`).join(" · ");
+  document.querySelector("#inference").textContent = evidence.ambiguous
+    ? `Multiple campaign tags found. Enter a campaign to group this email. ${linkTags}`
+    : linkTags ? `Campaign tags found in the email: ${linkTags}` : "No campaign tag was found in the saved links.";
+  document.querySelector("#edit-campaign").placeholder = evidence.detected || "Assign a campaign";
   dialog.showModal();
 }
 
@@ -216,12 +278,12 @@ async function load() {
   render();
 }
 
-[search, sort].forEach((control) => control.addEventListener("input", render));
-[companyFilter, typeFilter].forEach((control) => control.addEventListener("input", () => { populateFilters(); render(); }));
+[search, sort, campaignFilter].forEach((control) => control.addEventListener("input", render));
+companyFilter.addEventListener("input", () => { populateFilters(); render(); });
 document.querySelector("#clear-filters").addEventListener("click", () => {
   search.value = "";
   companyFilter.value = "";
-  typeFilter.value = "";
+  campaignFilter.value = "";
   populateFilters();
   render();
 });
@@ -232,14 +294,15 @@ document.querySelector("#edit-form").addEventListener("submit", async (event) =>
   event.preventDefault();
   const index = allEmails.findIndex((email) => email.id === selectedId);
   if (index < 0) return;
-  allEmails[index] = {
+  const updated = {
     ...allEmails[index],
     company: document.querySelector("#edit-company").value.trim(),
-    lifecycleType: document.querySelector("#edit-type").value,
+    campaignOverride: document.querySelector("#edit-campaign").value.trim() || null,
     tags: document.querySelector("#edit-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean),
     notes: document.querySelector("#edit-notes").value.trim()
   };
-  await chrome.runtime.sendMessage({ type: "UPDATE_EMAIL", email: allEmails[index] });
+  await chrome.runtime.sendMessage({ type: "UPDATE_EMAIL", email: updated });
+  allEmails[index] = updated;
   populateFilters();
   render();
   dialog.close();
@@ -249,6 +312,7 @@ document.querySelector("#delete").addEventListener("click", async () => {
   if (!selectedId || !confirm("Delete this captured email from your library?")) return;
   await chrome.runtime.sendMessage({ type: "DELETE_EMAIL", id: selectedId });
   allEmails = allEmails.filter((email) => email.id !== selectedId);
+  campaignEvidence.delete(selectedId);
   selectedId = null;
   populateFilters();
   render();
