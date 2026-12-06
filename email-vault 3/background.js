@@ -33,6 +33,16 @@ async function transact(mode, action) {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const run = async () => {
     if (message.type === "SAVE_EMAIL") {
+      if (message.skipExisting) {
+        const result = await transact("readwrite", (store) => {
+          const lookup = store.getKey(message.email.id);
+          lookup.onsuccess = () => {
+            if (lookup.result === undefined) store.add(message.email);
+          };
+          return lookup;
+        });
+        return { ok: true, duplicate: result !== undefined };
+      }
       await transact("readwrite", (store) => store.put(message.email));
       return { ok: true, id: message.email.id };
     }
