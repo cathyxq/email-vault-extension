@@ -48,8 +48,16 @@ function campaignFromLinks(links) {
   }
   const ranked = [...tags.values()].sort((a, b) => b.score - a.score);
   const best = ranked[0];
-  const ambiguous = Boolean(best && ranked[1]?.score === best.score);
-  return { detected: ambiguous ? "" : best?.tag || "", tags: ranked, ambiguous };
+  const leadingCampaigns = new Set(ranked.filter(({ score }) => score === best?.score).map(({ tag }) => campaignFamily(tag)));
+  const ambiguous = leadingCampaigns.size > 1;
+  return { detected: ambiguous ? "" : leadingCampaigns.values().next().value || "", tags: ranked, ambiguous };
+}
+
+function campaignFamily(tag) {
+  // These OpenAI recurring-image tags encode an installment number before REC_EX.
+  return /^EML_FE_NTF_CN_ChatGPTImages\d+_REC_EX$/i.test(tag)
+    ? "ChatGPT Images recurring"
+    : tag;
 }
 
 function evidenceFor(email) {
@@ -261,7 +269,10 @@ async function openDetail(id) {
   document.querySelector("#edit-campaign").value = email.campaignOverride ?? "";
   document.querySelector("#edit-tags").value = (email.tags || []).join(", ");
   document.querySelector("#edit-notes").value = email.notes || "";
-  document.querySelector("#source-link").href = email.sourceUrl;
+  const sourceLink = document.querySelector("#source-link");
+  sourceLink.hidden = !email.sourceUrl;
+  if (email.sourceUrl) sourceLink.href = email.sourceUrl;
+  else sourceLink.removeAttribute("href");
   const evidence = evidenceFor(email);
   const linkTags = evidence.tags.map(({ key, tag }) => `${key}=${tag}`).join(" · ");
   document.querySelector("#inference").textContent = evidence.ambiguous
@@ -273,10 +284,100 @@ async function openDetail(id) {
 
 async function load() {
   const response = await chrome.runtime.sendMessage({ type: "LIST_EMAILS" });
+  if (!response?.ok) throw new Error(response?.error || "Could not load saved emails.");
   allEmails = response?.emails || [];
   populateFilters();
   render();
 }
+
+const exportVault = document.querySelector("#export-vault");
+const importVault = document.querySelector("#import-vault");
+const vaultFile = document.querySelector("#vault-file");
+const transferStatus = document.querySelector("#transfer-status");
+
+function validateBackup(backup) {
+  if (backup?.format !== "email-vault-backup" || backup.version !== 1 || !Array.isArray(backup.emails)) {
+    throw new Error("Choose an Email Vault backup JSON file.");
+  }
+  return backup.emails.map((entry, index) => {
+    if (!entry || typeof entry.id !== "string" || !/^[a-z0-9:-]{1,100}$/i.test(entry.id) ||
+        typeof entry.subject !== "string" || typeof entry.company !== "string" ||
+        typeof entry.capturedAt !== "string" || !Number.isFinite(Date.parse(entry.capturedAt)) ||
+        typeof entry.screenshot !== "string" ||
+        !/^data:image\/(?:svg\+xml|jpe?g|png|webp|gif)(?:;[^,]*)?,/i.test(entry.screenshot)) {
+      throw new Error(`Invalid email record ${index + 1}. No emails were imported.`);
+    }
+    const email = {
+      id: entry.id, subject: entry.subject, company: entry.company, capturedAt: entry.capturedAt,
+      screenshot: entry.screenshot,
+      tags: Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === "string") : []
+    };
+    const textFields = ["senderName", "senderEmail", "emailDate", "lifecycleType", "confidence", "notes", "campaignOverride"];
+    for (const key of textFields) {
+      if (typeof entry[key] === "string") email[key] = entry[key];
+    }
+    email.senderName ??= "";
+    if (Array.isArray(entry.inferenceClues)) email.inferenceClues = entry.inferenceClues.filter((clue) => typeof clue === "string");
+    try {
+      const sourceUrl = new URL(entry.sourceUrl);
+      if (sourceUrl.origin === "https://mail.google.com") email.sourceUrl = sourceUrl.href;
+    } catch {
+      // A capture can be viewed without an original Gmail link.
+    }
+    return email;
+  });
+}
+
+function setTransferBusy(busy) {
+  exportVault.disabled = busy;
+  importVault.disabled = busy;
+}
+
+exportVault.addEventListener("click", async () => {
+  setTransferBusy(true);
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "LIST_EMAILS" });
+    if (!response?.ok) throw new Error(response?.error || "Could not read the vault.");
+    const backup = { format: "email-vault-backup", version: 1, emails: response.emails };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `email-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    transferStatus.textContent = `Backup prepared with ${backup.emails.length} saved emails.`;
+  } catch (error) {
+    transferStatus.textContent = error.message;
+  } finally {
+    setTransferBusy(false);
+  }
+});
+
+importVault.addEventListener("click", () => vaultFile.click());
+vaultFile.addEventListener("change", async () => {
+  const [file] = vaultFile.files;
+  vaultFile.value = "";
+  if (!file) return;
+  setTransferBusy(true);
+  let added = 0;
+  let skipped = 0;
+  try {
+    const records = validateBackup(JSON.parse(await file.text()));
+    transferStatus.textContent = `Importing ${records.length} emails…`;
+    for (const email of records) {
+      const response = await chrome.runtime.sendMessage({ type: "SAVE_EMAIL", email, skipExisting: true });
+      if (!response?.ok) throw new Error(response?.error || "Could not save an imported email.");
+      if (response.duplicate) skipped++;
+      else added++;
+    }
+    transferStatus.textContent = `${added} imported · ${skipped} already in this vault.`;
+  } catch (error) {
+    transferStatus.textContent = `Import stopped after ${added} saved. ${error.message}`;
+  } finally {
+    try { await load(); } catch (error) { transferStatus.textContent += ` ${error.message}`; }
+    setTransferBusy(false);
+  }
+});
 
 [search, sort, campaignFilter].forEach((control) => control.addEventListener("input", render));
 companyFilter.addEventListener("input", () => { populateFilters(); render(); });
@@ -321,4 +422,4 @@ document.querySelector("#delete").addEventListener("click", async () => {
 
 window.addEventListener("unload", () => previewUrls.forEach((url) => URL.revokeObjectURL(url)));
 
-load();
+load().catch((error) => { transferStatus.textContent = error.message; });
