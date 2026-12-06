@@ -261,7 +261,7 @@ function render() {
   document.querySelector("#clear-filters").hidden = !filtersActive;
   empty.hidden = rows.length !== 0;
   empty.querySelector("h2").textContent = allEmails.length ? "No emails match these filters" : "No saved emails yet";
-  empty.querySelector("p").textContent = allEmails.length ? "Try another company, campaign, or search term." : "Open a message in Gmail and use Email Vault to capture it.";
+  empty.querySelector("p").textContent = allEmails.length ? "Try another company, lifecycle type, campaign, or search term." : "Use Search Gmail to find emails to add to your vault.";
   grid.innerHTML = rows.map((email) => `
     <article class="email-card" data-id="${email.id}" tabindex="0">
       <div class="thumbnail"><img data-preview-id="${email.id}" alt="${escapeHtml(email.subject)}"></div>
@@ -413,6 +413,41 @@ vaultFile.addEventListener("change", async () => {
 });
 
 [search, sort, campaignFilter].forEach((control) => control.addEventListener("input", render));
+const openGmailSearch = document.querySelector("#open-gmail-search");
+const gmailSearchStatus = document.querySelector("#gmail-search-status");
+
+openGmailSearch.addEventListener("click", async () => {
+  openGmailSearch.disabled = true;
+  gmailSearchStatus.hidden = false;
+  gmailSearchStatus.textContent = "Opening Gmail search…";
+  try {
+    const tabs = await chrome.tabs.query({ currentWindow: true, url: "https://mail.google.com/mail/*" });
+    tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    const tab = tabs[0] || await chrome.tabs.create({ url: "https://mail.google.com/" });
+    if (tabs.length) await chrome.tabs.update(tab.id, { active: true });
+    const attempts = tabs.length ? 1 : 10;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const response = await chrome.tabs.sendMessage(tab.id, { type: "OPEN_GMAIL_SEARCH_PANEL" });
+        if (response?.ok) {
+          gmailSearchStatus.hidden = true;
+          return;
+        }
+      } catch {
+        // A newly opened Gmail tab may still be loading its content script.
+      }
+      if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    gmailSearchStatus.textContent = tabs.length
+      ? "Gmail opened. Refresh the Gmail tab if the Email Vault panel is missing."
+      : "Gmail opened. Once you’re signed in, open Email Vault · Search Gmail in the bottom-right corner.";
+  } catch (error) {
+    gmailSearchStatus.textContent = error.message || "Could not open Gmail search.";
+  } finally {
+    openGmailSearch.disabled = false;
+  }
+});
+
 companyFilter.addEventListener("input", () => { populateFilters(); render(); });
 lifecycleFilter.addEventListener("input", () => { populateFilters(); render(); });
 document.querySelector("#clear-filters").addEventListener("click", () => {
