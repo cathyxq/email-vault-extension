@@ -137,8 +137,12 @@
     document.documentElement.append(wrapper);
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const height = Math.min(Math.max(wrapper.scrollHeight, 400), 16000);
-    const serialized = new XMLSerializer().serializeToString(wrapper);
     wrapper.remove();
+    // The offscreen measurement position must not be baked into the image.
+    for (const property of ["position", "left", "top", "z-index"]) {
+      wrapper.style.removeProperty(property);
+    }
+    const serialized = new XMLSerializer().serializeToString(wrapper);
 
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${serialized}</foreignObject></svg>`;
     // Store the self-contained SVG directly. Rasterizing a foreignObject onto
