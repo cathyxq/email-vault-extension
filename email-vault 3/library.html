@@ -49,6 +49,18 @@
           <input id="vault-file" type="file" accept=".json,application/json" hidden>
         </div>
       </div>
+      <details class="results-line" id="vault-sync">
+        <summary>Sync across computers</summary>
+        <p id="sync-status" role="status">Checking sync…</p>
+        <p>Enable sync to upload your saved emails, previews, and notes to your private cloud vault.</p>
+        <div>
+          <button type="button" class="secondary" id="sync-sign-in" hidden>Sign in with Google</button>
+          <button type="button" class="primary" id="sync-enable" hidden>Enable sync</button>
+          <button type="button" class="secondary" id="sync-now" hidden>Sync now</button>
+          <button type="button" class="secondary" id="sync-sign-out" hidden>Sign out</button>
+        </div>
+        <p>Device sign-in address <code id="sync-redirect"></code></p>
+      </details>
       <section id="empty" class="empty" hidden><div class="empty-icon">✦</div><h2>No saved emails yet</h2><p>Open a message in Gmail and use Email Vault to capture it.</p></section>
       <section id="grid" class="email-grid"></section>
     </main>

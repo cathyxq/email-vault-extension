@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Email Vault",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Capture lifecycle emails from Gmail into a searchable visual swipe file.",
-  "permissions": ["activeTab", "storage", "unlimitedStorage"],
-  "host_permissions": ["https://mail.google.com/*"],
+  "permissions": ["activeTab", "storage", "unlimitedStorage", "identity", "alarms"],
+  "host_permissions": ["https://mail.google.com/*", "https://krxynzwatuetakwbqeca.supabase.co/*"],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_title": "Save to Email Vault",
