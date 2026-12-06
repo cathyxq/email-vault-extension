@@ -510,11 +510,20 @@
     } catch {
       // The panel can still be used when tab storage is unavailable.
     }
+    return () => {
+      get("details").open = true;
+      input.focus();
+    };
   }
 
-  createImportPanel();
+  const openImportPanel = createImportPanel();
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.type === "OPEN_GMAIL_SEARCH_PANEL") {
+      openImportPanel();
+      sendResponse({ ok: true });
+      return;
+    }
     if (message.type !== "CAPTURE_EMAIL") return;
     capture().then((record) => sendResponse({ ok: true, record })).catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
