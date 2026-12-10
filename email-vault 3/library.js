@@ -1,5 +1,6 @@
 let allEmails = [];
 let selectedId = null;
+const selectedEmailIds = new Set();
 const previewUrls = new Map();
 const campaignEvidence = new Map();
 const UNTAGGED = "untagged";
@@ -211,15 +212,18 @@ function populateFilters() {
   lifecycleFilter.value = stageCounts.has(currentLifecycle) ? currentLifecycle : "";
   const groups = new Map();
   let hasUntagged = false;
-  for (const email of companyEmails) {
+  const hasCompany = Boolean(companyFilter.value);
+  for (const email of hasCompany ? companyEmails : []) {
     if (lifecycleFilter.value && lifecycleFor(email) !== lifecycleFilter.value) continue;
     const key = campaignKey(email);
     if (key === UNTAGGED) hasUntagged = true;
-    else groups.set(key, companyFilter.value ? campaignFor(email) : `${email.company} · ${campaignFor(email)}`);
+    else groups.set(key, campaignFor(email));
   }
   const options = [...groups].sort((a, b) => a[1].localeCompare(b[1]));
   if (hasUntagged) options.push([UNTAGGED, "Untagged"]);
-  campaignFilter.replaceChildren(new Option("All campaigns", ""), ...options.map(([key, label]) => new Option(label, key)));
+  campaignFilter.disabled = !hasCompany;
+  campaignFilter.replaceChildren(new Option(hasCompany ? "All campaigns" : "Select a company first", ""),
+    ...options.map(([key, label]) => new Option(label, key)));
   campaignFilter.value = options.some(([key]) => key === currentCampaign) ? currentCampaign : "";
   document.querySelector("#company-count").textContent = companies.length;
   document.querySelector("#campaign-count").textContent = new Set(allEmails.map(campaignKey).filter((key) => key !== UNTAGGED)).size;
@@ -236,6 +240,7 @@ function renderNavigation(companies) {
 
   document.querySelectorAll(".side-folder").forEach((folder) => folder.addEventListener("click", () => {
     companyFilter.value = companyFilter.value === folder.dataset.value ? "" : folder.dataset.value;
+    campaignFilter.value = "";
     populateFilters();
     render();
   }));
@@ -264,6 +269,7 @@ function render() {
   empty.querySelector("p").textContent = allEmails.length ? "Try another company, lifecycle type, campaign, or search term." : "Use Search Gmail to find emails to add to your vault.";
   grid.innerHTML = rows.map((email) => `
     <article class="email-card" data-id="${email.id}" tabindex="0">
+      ${selectAll ? `<input type="checkbox" class="select-email" aria-label="Select ${escapeHtml(email.subject)}"${selectedEmailIds.has(email.id) ? " checked" : ""}>` : ""}
       <div class="thumbnail"><img data-preview-id="${email.id}" alt="${escapeHtml(email.subject)}"></div>
       <div class="card-content">
         <div class="card-meta"><span class="company-pill">${escapeHtml(email.company)}</span><span>${escapeHtml(lifecycleFor(email))}</span></div>
@@ -275,9 +281,10 @@ function render() {
     </article>`).join("");
   grid.querySelectorAll(".email-card").forEach((card) => {
     const open = () => openDetail(card.dataset.id);
-    card.addEventListener("click", open);
-    card.addEventListener("keydown", (event) => { if (event.key === "Enter") open(); });
+    card.addEventListener("click", (event) => { if (!event.target.matches(".select-email")) open(); });
+    card.addEventListener("keydown", (event) => { if (event.target === card && event.key === "Enter") open(); });
   });
+  updateSelectionControls();
   hydratePreviews(rows);
 }
 
@@ -319,6 +326,10 @@ async function load() {
   const response = await chrome.runtime.sendMessage({ type: "LIST_EMAILS" });
   if (!response?.ok) throw new Error(response?.error || "Could not load saved emails.");
   allEmails = response?.emails || [];
+  const savedIds = new Set(allEmails.map(({ id }) => id));
+  for (const id of selectedEmailIds) {
+    if (!savedIds.has(id)) selectedEmailIds.delete(id);
+  }
   populateFilters();
   render();
 }
@@ -327,6 +338,46 @@ const exportVault = document.querySelector("#export-vault");
 const importVault = document.querySelector("#import-vault");
 const vaultFile = document.querySelector("#vault-file");
 const transferStatus = document.querySelector("#transfer-status");
+const selectAll = document.querySelector("#select-all");
+const clearSelection = document.querySelector("#clear-selection");
+const selectionCount = document.querySelector("#selection-count");
+const exportSelected = document.querySelector("#export-selected");
+let transferBusy = false;
+
+function updateSelectionControls() {
+  if (!selectAll) return;
+  const checkboxes = grid.querySelectorAll(".select-email");
+  const selectedVisible = [...checkboxes].filter((checkbox) => checkbox.checked).length;
+  const selected = selectedEmailIds.size;
+  const outsideFilters = selected - selectedVisible;
+  selectAll.textContent = checkboxes.length < allEmails.length ? "Select all results" : "Select all";
+  selectAll.disabled = selectedVisible === checkboxes.length;
+  clearSelection.disabled = selected === 0;
+  exportSelected.disabled = transferBusy || selected === 0;
+  selectionCount.textContent = outsideFilters ? `${selected} selected · ${outsideFilters} outside filters` : `${selected} selected`;
+}
+
+grid.addEventListener("change", (event) => {
+  if (!event.target.matches(".select-email")) return;
+  const { id } = event.target.closest(".email-card").dataset;
+  if (event.target.checked) selectedEmailIds.add(id);
+  else selectedEmailIds.delete(id);
+  updateSelectionControls();
+});
+
+selectAll?.addEventListener("click", () => {
+  for (const checkbox of grid.querySelectorAll(".select-email")) {
+    checkbox.checked = true;
+    selectedEmailIds.add(checkbox.closest(".email-card").dataset.id);
+  }
+  updateSelectionControls();
+});
+
+clearSelection?.addEventListener("click", () => {
+  selectedEmailIds.clear();
+  for (const checkbox of grid.querySelectorAll(".select-email:checked")) checkbox.checked = false;
+  updateSelectionControls();
+});
 
 function validateBackup(backup) {
   if (backup?.format !== "email-vault-backup" || backup.version !== 1 || !Array.isArray(backup.emails)) {
@@ -362,29 +413,40 @@ function validateBackup(backup) {
 }
 
 function setTransferBusy(busy) {
+  transferBusy = busy;
   exportVault.disabled = busy;
   importVault.disabled = busy;
+  updateSelectionControls();
 }
 
-exportVault.addEventListener("click", async () => {
+async function exportBackup(ids) {
   setTransferBusy(true);
   try {
     const response = await chrome.runtime.sendMessage({ type: "LIST_EMAILS" });
     if (!response?.ok) throw new Error(response?.error || "Could not read the vault.");
-    const backup = { format: "email-vault-backup", version: 1, emails: response.emails };
+    const emails = ids ? response.emails.filter(({ id }) => ids.has(id)) : response.emails;
+    if (ids && !emails.length) throw new Error("The selected emails are no longer in the vault.");
+    const backup = { format: "email-vault-backup", version: 1, emails };
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `email-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const date = new Date().toISOString().slice(0, 10);
+    link.download = `email-vault-${ids ? "selection" : "backup"}-${date}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    transferStatus.textContent = `Backup prepared with ${backup.emails.length} saved emails.`;
+    const count = `${emails.length} ${emails.length === 1 ? "email" : "emails"}`;
+    transferStatus.textContent = ids && emails.length < ids.size
+      ? `Exported ${count}. Some selected emails are no longer in the vault.`
+      : `Backup prepared with ${count}.`;
   } catch (error) {
     transferStatus.textContent = error.message;
   } finally {
     setTransferBusy(false);
   }
-});
+}
+
+exportVault.addEventListener("click", () => exportBackup());
+exportSelected?.addEventListener("click", () => exportBackup(new Set(selectedEmailIds)));
 
 importVault.addEventListener("click", () => vaultFile.click());
 vaultFile.addEventListener("change", async () => {
@@ -448,7 +510,11 @@ openGmailSearch.addEventListener("click", async () => {
   }
 });
 
-companyFilter.addEventListener("input", () => { populateFilters(); render(); });
+companyFilter.addEventListener("input", () => {
+  campaignFilter.value = "";
+  populateFilters();
+  render();
+});
 lifecycleFilter.addEventListener("input", () => { populateFilters(); render(); });
 document.querySelector("#clear-filters").addEventListener("click", () => {
   search.value = "";
@@ -484,6 +550,7 @@ document.querySelector("#delete").addEventListener("click", async () => {
   if (!selectedId || !confirm("Delete this captured email from your library?")) return;
   await chrome.runtime.sendMessage({ type: "DELETE_EMAIL", id: selectedId });
   allEmails = allEmails.filter((email) => email.id !== selectedId);
+  selectedEmailIds.delete(selectedId);
   campaignEvidence.delete(selectedId);
   selectedId = null;
   populateFilters();
