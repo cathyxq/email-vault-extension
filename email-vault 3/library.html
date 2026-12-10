@@ -46,14 +46,20 @@
         </div>
       </section>
       <div class="results-line"><span id="count"></span><button id="clear-filters" hidden>Clear filters</button></div>
-      <div class="results-line" aria-label="Vault backup and transfer">
-        <span id="transfer-status" role="status"></span>
-        <div>
+      <div class="results-line vault-transfer" role="group" aria-label="Vault backup and transfer">
+        <div class="selection-actions" role="group" aria-label="Email selection">
+          <button type="button" class="secondary" id="select-all" disabled>Select all</button>
+          <button type="button" class="secondary" id="clear-selection" disabled>Clear selection</button>
+          <button type="button" class="primary" id="export-selected" disabled>Export selected</button>
+          <span id="selection-count" role="status"></span>
+        </div>
+        <div class="selection-actions">
           <button type="button" class="secondary" id="export-vault">Export vault</button>
           <button type="button" class="secondary" id="import-vault">Import vault</button>
           <input id="vault-file" type="file" accept=".json,application/json" hidden>
         </div>
       </div>
+      <p id="transfer-status" class="status" role="status"></p>
       <details class="results-line" id="vault-sync">
         <summary>Sync across computers</summary>
         <p id="sync-status" role="status">Checking sync…</p>
