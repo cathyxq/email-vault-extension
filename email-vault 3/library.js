@@ -138,12 +138,8 @@ function frameThumbnail(root, frame, wrapper, message) {
   return true;
 }
 
-async function previewUrl(email, thumbnail = false) {
-  if (!email?.screenshot) throw new Error("This capture has no preview data.");
-  if (!email.screenshot.startsWith("data:image/svg+xml")) return email.screenshot;
-  const cacheKey = `${email.id}:${thumbnail ? "thumbnail" : "full"}`;
-  if (previewUrls.has(cacheKey)) return previewUrls.get(cacheKey);
-  let contents = readSvgText(email.screenshot);
+function previewSvg(email, thumbnail = false) {
+  const contents = readSvgText(email.screenshot);
   // Older captures stored the temporary offscreen wrapper inside the SVG.
   const svg = new DOMParser().parseFromString(contents, "image/svg+xml");
   const namespace = "http://www.w3.org/2000/svg";
@@ -174,7 +170,15 @@ async function previewUrl(email, thumbnail = false) {
     }
     if (thumbnail && frameThumbnail(svg.documentElement, frame, wrapper, message)) adjusted = true;
   }
-  if (adjusted) contents = new XMLSerializer().serializeToString(svg);
+  return adjusted ? new XMLSerializer().serializeToString(svg) : contents;
+}
+
+async function previewUrl(email, thumbnail = false) {
+  if (!email?.screenshot) throw new Error("This capture has no preview data.");
+  if (!email.screenshot.startsWith("data:image/svg+xml")) return email.screenshot;
+  const cacheKey = `${email.id}:${thumbnail ? "thumbnail" : "full"}`;
+  if (previewUrls.has(cacheKey)) return previewUrls.get(cacheKey);
+  const contents = previewSvg(email, thumbnail);
   const objectUrl = URL.createObjectURL(new Blob([contents], { type: "image/svg+xml;charset=utf-8" }));
   previewUrls.set(cacheKey, objectUrl);
   return objectUrl;
@@ -342,6 +346,7 @@ const selectAll = document.querySelector("#select-all");
 const clearSelection = document.querySelector("#clear-selection");
 const selectionCount = document.querySelector("#selection-count");
 const exportSelected = document.querySelector("#export-selected");
+const exportImages = document.querySelector("#export-images");
 let transferBusy = false;
 
 function updateSelectionControls() {
@@ -354,6 +359,11 @@ function updateSelectionControls() {
   selectAll.disabled = selectedVisible === checkboxes.length;
   clearSelection.disabled = selected === 0;
   exportSelected.disabled = transferBusy || selected === 0;
+  if (exportImages) {
+    exportImages.disabled = transferBusy || (selected === 0 && checkboxes.length === 0);
+    exportImages.textContent = selected ? "Export selected images (.zip)"
+      : checkboxes.length < allEmails.length ? "Export result images (.zip)" : "Export images (.zip)";
+  }
   selectionCount.textContent = outsideFilters ? `${selected} selected · ${outsideFilters} outside filters` : `${selected} selected`;
 }
 
@@ -419,6 +429,15 @@ function setTransferBusy(busy) {
   updateSelectionControls();
 }
 
+function downloadFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 async function exportBackup(ids) {
   setTransferBusy(true);
   try {
@@ -427,13 +446,9 @@ async function exportBackup(ids) {
     const emails = ids ? response.emails.filter(({ id }) => ids.has(id)) : response.emails;
     if (ids && !emails.length) throw new Error("The selected emails are no longer in the vault.");
     const backup = { format: "email-vault-backup", version: 1, emails };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
     const date = new Date().toISOString().slice(0, 10);
-    link.download = `email-vault-${ids ? "selection" : "backup"}-${date}.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    downloadFile(new Blob([JSON.stringify(backup)], { type: "application/json" }),
+      `email-vault-${ids ? "selection" : "backup"}-${date}.json`);
     const count = `${emails.length} ${emails.length === 1 ? "email" : "emails"}`;
     transferStatus.textContent = ids && emails.length < ids.size
       ? `Exported ${count}. Some selected emails are no longer in the vault.`
@@ -447,6 +462,125 @@ async function exportBackup(ids) {
 
 exportVault.addEventListener("click", () => exportBackup());
 exportSelected?.addEventListener("click", () => exportBackup(new Set(selectedEmailIds)));
+
+async function imageForExport(email) {
+  const { screenshot } = email;
+  const existing = /^data:image\/(png|jpe?g)(?:;[^,]*)?,/i.exec(screenshot);
+  if (existing) {
+    return { blob: await (await fetch(screenshot)).blob(), extension: existing[1].toLowerCase() === "png" ? "png" : "jpg" };
+  }
+
+  if (!/^data:image\/(?:svg\+xml|webp|gif)(?:;[^,]*)?,/i.test(screenshot)) {
+    throw new Error("This capture has no supported image.");
+  }
+  const image = new Image();
+  if (screenshot.startsWith("data:image/svg+xml")) {
+    // Reuse the full preview's layout fixes. Chrome can rasterize an SVG with
+    // foreignObject through an image data URL without tainting the canvas.
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(previewSvg(email))}`;
+  } else {
+    image.src = screenshot;
+  }
+  await image.decode();
+  const { naturalWidth: width, naturalHeight: height } = image;
+  if (!width || !height) throw new Error("This capture has invalid dimensions.");
+  const scale = Math.min(1, 16384 / Math.max(width, height), Math.sqrt(32000000 / (width * height)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.floor(width * scale));
+  canvas.height = Math.max(1, Math.floor(height * scale));
+  try {
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Chrome could not create a PNG for this capture.");
+    return { blob, extension: "png" };
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+// PNG and JPEG are already compressed. Write ZIP entries with the Store method.
+async function makeImageZip(files) {
+  const encoder = new TextEncoder();
+  const checksumTable = Uint32Array.from({ length: 256 }, (_, index) => {
+    let crc = index;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    return crc;
+  });
+  const entries = [];
+  const directory = [];
+  let offset = 0;
+  let directorySize = 0;
+  for (const { name, blob } of files) {
+    const filename = encoder.encode(name);
+    const local = new DataView(new ArrayBuffer(30));
+    const central = new DataView(new ArrayBuffer(46));
+    let checksum = 0xffffffff;
+    for (const byte of new Uint8Array(await blob.arrayBuffer())) {
+      checksum = (checksum >>> 8) ^ checksumTable[(checksum ^ byte) & 0xff];
+    }
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true); // ZIP version needed
+    local.setUint16(6, 0x0800, true); // UTF-8 filename
+    local.setUint16(12, 0x21, true); // DOS date, January 1, 1980
+    local.setUint32(14, checksum ^ 0xffffffff, true);
+    local.setUint32(18, blob.size, true);
+    local.setUint32(22, blob.size, true);
+    local.setUint16(26, filename.length, true);
+    central.setUint32(0, 0x02014b50, true);
+    central.setUint16(4, 20, true);
+    new Uint8Array(central.buffer).set(new Uint8Array(local.buffer, 4, 24), 6);
+    central.setUint32(42, offset, true);
+    entries.push(local.buffer, filename, blob);
+    directory.push(central.buffer, filename);
+    offset += local.byteLength + filename.length + blob.size;
+    directorySize += central.byteLength + filename.length;
+  }
+  if (files.length >= 0xffff || offset + directorySize + 22 >= 0xffffffff) {
+    throw new Error("This ZIP is too large. Export a smaller selection.");
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, directorySize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...entries, ...directory, end.buffer], { type: "application/zip" });
+}
+
+exportImages?.addEventListener("click", async () => {
+  const results = visibleEmails();
+  const ids = selectedEmailIds.size ? new Set(selectedEmailIds)
+    : results.length < allEmails.length ? new Set(results.map(({ id }) => id)) : null;
+  setTransferBusy(true);
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "LIST_EMAILS" });
+    if (!response?.ok) throw new Error(response?.error || "Could not read the vault.");
+    const emails = ids ? response.emails.filter(({ id }) => ids.has(id)) : response.emails;
+    if (!emails.length) throw new Error("There are no saved emails to export.");
+    const files = [];
+    for (const [index, email] of emails.entries()) {
+      if (index % 10 === 0) transferStatus.textContent = `Preparing images · ${index} of ${emails.length}`;
+      try {
+        const { blob, extension } = await imageForExport(email);
+        const subject = (email.subject || "Email").replace(/[^\p{L}\p{N} _-]/gu, " ").trim().replace(/\s+/g, " ");
+        const number = String(index + 1).padStart(String(emails.length).length, "0");
+        files.push({ blob, name: `${number} - ${[...(subject || "Email")].slice(0, 75).join("")}.${extension}` });
+      } catch (error) {
+        console.warn("Email Vault image conversion failed.", error.name);
+      }
+    }
+    if (!files.length) throw new Error("Chrome could not export any of these images. You can still export a JSON backup.");
+    transferStatus.textContent = "Packaging images…";
+    const zip = await makeImageZip(files);
+    downloadFile(zip, `email-vault-images-${new Date().toISOString().slice(0, 10)}.zip`);
+    const skipped = (ids?.size ?? emails.length) - files.length;
+    transferStatus.textContent = `ZIP prepared with ${files.length} ${files.length === 1 ? "image" : "images"}.${skipped ? ` ${skipped} could not be included.` : ""}`;
+  } catch (error) {
+    transferStatus.textContent = error.message;
+  } finally {
+    setTransferBusy(false);
+  }
+});
 
 importVault.addEventListener("click", () => vaultFile.click());
 vaultFile.addEventListener("change", async () => {
