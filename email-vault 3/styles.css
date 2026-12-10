@@ -75,10 +75,14 @@ button, .button-link { border: 0; border-radius: 9px; padding: 11px 16px; font-w
 .controls select { border: 1px solid var(--line); border-radius: 8px; padding: 8px 30px 8px 10px; background: var(--panel); color: var(--muted); font-size: 12px; }
 #type { display: none; }
 .results-line { display: flex; justify-content: space-between; align-items: center; min-height: 22px; margin-bottom: 13px; color: var(--muted); font-size: 12px; }
+.vault-transfer, .selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#transfer-status:empty { margin: 0; min-height: 0; }
 #clear-filters { padding: 3px 0; background: transparent; color: var(--lime); font-size: 12px; }
 .email-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
-.email-card { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.26); cursor: pointer; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
+.email-card { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); box-shadow: 0 12px 32px rgba(0,0,0,.26); cursor: pointer; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
 .email-card:hover, .email-card:focus { transform: translateY(-3px); border-color: rgba(201,255,90,.7); outline: none; box-shadow: 0 18px 40px rgba(0,0,0,.42), 0 0 0 1px rgba(201,255,90,.08); }
+.email-card:has(.select-email:checked) { border-color: var(--lime); }
+.select-email { position: absolute; top: 10px; right: 10px; width: 22px; height: 22px; margin: 0; accent-color: var(--lime); cursor: pointer; }
 .thumbnail { height: 370px; overflow: hidden; border-bottom: 1px solid var(--line); background: #f4f4f0; }
 .thumbnail img { display: block; width: 100%; height: auto; margin-inline: auto; }
 .thumbnail img:not([src]) { opacity: 0; }
